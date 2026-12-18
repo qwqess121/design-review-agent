@@ -1,0 +1,9 @@
+# 运行产生的数据，不进仓库
+work/
+inbox/
+test-inbox/
+__pycache__/
+*.pyc
+trial/
+qa-test/
+测试报告*.md
