@@ -24,6 +24,11 @@ Image.MAX_IMAGE_PIXELS = None
 def image_metrics(path, cfg, is_main):
     th = cfg["thresholds"]
     im = Image.open(path)
+    try:
+        from PIL import ImageOps
+        im = ImageOps.exif_transpose(im)   # 手机拍的图带方向标记，按实际显示方向量尺寸
+    except Exception:
+        pass
     w, h = im.size
     has_alpha = im.mode in ("RGBA", "LA") or "transparency" in im.info
     m = {"width": w, "height": h, "long_side": max(w, h), "has_alpha": bool(has_alpha)}
