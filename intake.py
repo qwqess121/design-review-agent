@@ -91,7 +91,7 @@ def run_intake(cfg, verbose=True):
                     # 同一产品已有落点则沿用其日期文件夹，否则用文件修改日期
                     date_dir = next((v["date"] for v in state.values()
                                      if v.get("src_root") == str(root) and v.get("product") == prod and v.get("date")), None)
-                    date_dir = date_dir or datetime.fromtimestamp(stt.st_mtime).strftime("%Y-%m-%d")
+                    date_dir = date_dir or datetime.now().strftime("%Y-%m-%d")   # 用收图当天，不用文件修改时间（旧时间的文件会被归到很早的日期而被扫描漏掉）
                     dest = cfg["inbox_root"] / date_dir / cfg["designer_name"] / prod / sub
                 dest.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(fp, dest)
