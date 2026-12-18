@@ -9,6 +9,7 @@
   python render.py --daily 2026-12-18 # 生成某天的日报（md/html/xlsx）
 """
 import argparse
+import json
 import difflib
 import html
 import re
@@ -198,13 +199,35 @@ def merge_errors(lists, rules):
     return sorted(by.values(), key=lambda x: (x["level"], int(x["code"][1:])))
 
 
+
+RULING_RE = re.compile(r"^(?P<target>\S+)\s+(?:(?P<code>[AB]\d{1,2})\s+撤销|(?P<pass>通过))\s*(?P<reason>.*)$")
+
+
+def parse_rulings(text):
+    """运营裁定.md：每行 `图号 编号 撤销 理由` / `图号 通过 理由` / `整组 编号 撤销 理由` / `整组 通过 理由`。"""
+    out = []
+    for ln in (text or "").splitlines():
+        ln = ln.strip().lstrip("-*").strip()
+        if not ln or ln.startswith("#"):
+            continue
+        m = RULING_RE.match(ln)
+        if m:
+            out.append({"target": m.group("target"), "code": (m.group("code") or "").upper(), "pass": bool(m.group("pass")), "reason": m.group("reason").strip()})
+    return out
+
+
+def _match_file(target, f):
+    t = target.lower()
+    return t == f.lower() or t == Path(f).stem.lower()
+
+
 def decide(errs):
     if any(e["level"] == "A" for e in errs):
         return "重做"
     return "修改" if errs else "通过"
 
 
-def build_final(prep, verdict, prev_final, cfg, rules):
+def build_final(prep, verdict, prev_final, cfg, rules, rulings=None):
     issues = []
     vimgs = {x["file"]: x for x in (verdict.get("images") or [])}
     pend = set(prep["pending_files"])
@@ -238,7 +261,8 @@ def build_final(prep, verdict, prev_final, cfg, rules):
             images[f] = {"index": e["index"], "is_main": e["is_main"], "one_second_read": v.get("one_second_read", ""),
                          "headline": v.get("headline", ""), "notes": ("；".join(map(str, v["notes"])) if isinstance(v.get("notes"), list) else (v.get("notes") or "")), "design_text": v.get("design_text") or [],
                          "product_text": v.get("product_text") or [], "size": [e["metrics"]["width"], e["metrics"]["height"]],
-                         "errors": merge_errors(lst, rules), "reviewed_turn": prep["turn"]}
+                         "errors": merge_errors(lst, rules), "reviewed_turn": prep["turn"],
+                         "brief_check": [x for x in (v.get("brief_check") or []) if isinstance(x, dict)]}
         elif f in prev_imgs:
             images[f] = dict(prev_imgs[f], index=e["index"], is_main=e["is_main"])
             images[f]["size"] = [e["metrics"]["width"], e["metrics"]["height"]]
@@ -252,7 +276,7 @@ def build_final(prep, verdict, prev_final, cfg, rules):
         gerrs = [dict(x) for x in group.get("errors", []) if "code" in x]
     else:
         g = verdict.get("group") or {}
-        group = {"scores": g.get("scores") or {}, "score_reasons": g.get("score_reasons") or {},
+        group = {"scores": g.get("scores") or {}, "score_reasons": g.get("score_reasons") or {}, "brief_summary": g.get("brief_summary", ""),
                  "consumer_report": g.get("consumer_report") or {}, "top_issue": g.get("top_issue", "")}
         gerrs = [dict(x, source=["vision"]) for x in (g.get("group_errors") or []) if x.get("code") not in skip_codes]
         gerrs += group_text_checks(images, cfg, rules)
@@ -276,11 +300,47 @@ def build_final(prep, verdict, prev_final, cfg, rules):
     group["errors"] = sorted(bycode.values(), key=lambda x: (x["level"], int(x["code"][1:])))
     group["unchecked"] = unchecked
 
+    # 运营裁定：覆盖 AI 的判定（运营说了算）
+    rulings = rulings or []
+    applied, group_pass = [], None
+    for rl in rulings:
+        if rl["target"] == "整组":
+            if rl["pass"]:
+                group_pass = rl
+                applied.append(rl)
+            else:
+                n0 = len(group["errors"])
+                group["errors"] = [x for x in group["errors"] if x["code"] != rl["code"]]
+                if len(group["errors"]) < n0:
+                    applied.append(rl)
+            continue
+        for f, d in images.items():
+            if not _match_file(rl["target"], f):
+                continue
+            if rl["pass"]:
+                d["errors"] = []
+                d["brief_check"] = [dict(x, status="met", comment=(x.get("comment", "") + "（运营裁定通过）")) for x in d.get("brief_check", [])]
+                for x in group["errors"]:
+                    if f in (x.get("files") or []):
+                        x["files"] = [y for y in x["files"] if y != f]
+                d["ruled_pass"] = True
+                applied.append(rl)
+            else:
+                d["errors"] = [x for x in d["errors"] if x["code"] != rl["code"]]
+                for x in group["errors"]:
+                    if x["code"] == rl["code"] and f in (x.get("files") or []):
+                        x["files"] = [y for y in x["files"] if y != f]
+                applied.append(rl)
+    group["rulings"] = applied
+
     # 把组级错误映射到涉及的图，再定单张判定
     for f, d in images.items():
         mine = [x for x in group["errors"] if f in (x.get("files") or [])]
         d["group_errors"] = [x["code"] for x in mine]
         d["decision"] = decide(d["errors"] + mine)
+        d["brief_unmet"] = [x for x in d.get("brief_check", []) if x.get("status") == "not_met"]
+        if d["decision"] == "通过" and d["brief_unmet"]:
+            d["decision"] = "修改"          # 没有违反通用标准，但没满足运营需求：改，不重做、不计入 A/B 错误次数
 
     sc = group["scores"]
     pas = cfg["thresholds"]["pass_score"]
@@ -293,6 +353,8 @@ def build_final(prep, verdict, prev_final, cfg, rules):
         group["decision"] = "整组通过"
     else:
         group["decision"] = "整组不退回，按单张意见重做/修改"
+    if group_pass:
+        group["decision"] = "整组通过（运营裁定" + (f"：{group_pass['reason']}" if group_pass["reason"] else "") + "）"
     return {"key": prep["key"], "turn": prep["turn"], "round": prep["round"], "kind": prep["kind"],
             "rendered_at": now_iso(), "images": images, "group": group,
             "recheck": verdict.get("recheck") or [], "reply": verdict.get("reply_to_designer")}, []
@@ -305,6 +367,26 @@ def esc(s):
 
 def dec_cls(d):
     return {"通过": "ok", "修改": "warn", "重做": "bad"}.get(d, "")
+
+
+
+STAT_CN = {"met": "满足", "not_met": "未满足", "unclear": "无法判断"}
+
+
+def brief_lines(fin):
+    out = []
+    for f, d in sorted(fin["images"].items(), key=lambda kv: kv[1]["index"]):
+        for x in d.get("brief_check") or []:
+            out.append((f, x.get("item", ""), STAT_CN.get(x.get("status"), x.get("status", "")), x.get("comment", "")))
+    return out
+
+
+def ruling_lines(fin):
+    out = []
+    for rl in fin["group"].get("rulings") or []:
+        what = "整体放行" if rl["pass"] else f"撤销 {rl['code']}"
+        out.append((rl["target"], what, rl.get("reason", "")))
+    return out
 
 
 def md_report(prep, fin, rules):
@@ -341,6 +423,13 @@ def md_report(prep, fin, rules):
     for k, lab in SCORE_KEYS:
         L.append(f"- {lab}：**{sc.get(k,'—')}** {('· ' + rs[k]) if rs.get(k) else ''}")
     L += [f"- 整组判定：**{fin['group']['decision']}**", f"- 最该先改的 1 个问题：**{fin['group'].get('top_issue','')}**"]
+    bl = brief_lines(fin)
+    if bl or fin["group"].get("brief_summary"):
+        L += ["", "## 对照运营需求", fin["group"].get("brief_summary", ""), "", "| 图 | 需求项 | 结果 | 说明 |", "|---|---|---|---|"]
+        L += [f"| {a} | {b} | {c} | {d} |" for a, b, c, d in bl]
+    rl_ = ruling_lines(fin)
+    if rl_:
+        L += ["", "## 运营裁定（已覆盖 AI 判定）"] + [f"- {a}：{b}　{c}" for a, b, c in rl_]
     if fin["group"]["unchecked"]:
         L += ["", "## 本次无法判定的规则（缺资料）"] + [f"- {u['code']}：{u['reason']}" for u in fin["group"]["unchecked"]]
     return "\n".join(L) + "\n"
@@ -391,6 +480,13 @@ def html_report(prep, fin, cfg):
              + "".join(f"<li>{esc(t)}</li>" for t in (cr.get("doubts") or [])) +
              f"</ol><p><b>购买欲评分：</b>{esc(sc.get('purchase_intent'))}/10 —— {esc(cr.get('intent_reason'))}</p>"
              f"<p><b>要提升购买欲，最该补/改的 1 张：</b>{esc(bi.get('file'))}：{esc(bi.get('why'))}</p></div>")
+    bl = brief_lines(fin)
+    if bl or fin["group"].get("brief_summary"):
+        h.append("<h2>对照运营需求</h2><div class='box'>" + esc(fin["group"].get("brief_summary", "")) + "</div><table><tr><th>图</th><th>需求项</th><th>结果</th><th>说明</th></tr>"
+                 + "".join(f"<tr><td>{esc(a)}</td><td>{esc(b)}</td><td>{'<b>' + esc(c) + '</b>' if c == '未满足' else esc(c)}</td><td>{esc(d)}</td></tr>" for a, b, c, d in bl) + "</table>")
+    rl_ = ruling_lines(fin)
+    if rl_:
+        h.append("<h2>运营裁定（已覆盖 AI 判定）</h2><ul>" + "".join(f"<li>{esc(a)}：{esc(b)}　{esc(c)}</li>" for a, b, c in rl_) + "</ul>")
     if fin["group"]["unchecked"]:
         h.append("<h2>本次无法判定的规则（缺资料）</h2><ul>" + "".join(f"<li>{esc(u['code'])}：{esc(u['reason'])}</li>" for u in fin["group"]["unchecked"]) + "</ul>")
     h.append("</body></html>")
@@ -410,13 +506,43 @@ def append_dialog(out_dir, prep, fin):
     p.write_text(old + "\n".join(blk) + "\n", encoding="utf-8")
 
 
+
+def apply_rulings_history(hist, key, rulings):
+    """运营裁定同步到台账（一次通过率/错误次数）：撤销的编号从该产品对应行里去掉，重新算判定。可重复执行。"""
+    if not hist.exists():
+        return
+    rows = [json.loads(x) for x in hist.read_text(encoding="utf-8").splitlines() if x.strip()]
+    for row in rows:
+        if row.get("key") != key:
+            continue
+        orig = row.setdefault("_orig", {"A": list(row["A"]), "B": list(row["B"]), "decision": row["decision"]})
+        a, b = list(orig["A"]), list(orig["B"])
+        passed = False
+        for rl in rulings:
+            if rl["target"] == "整组" or _match_file(rl["target"], row["file"]):
+                if rl["pass"] and rl["target"] != "整组":
+                    passed = True
+                elif rl["code"]:
+                    a = [c for c in a if c != rl["code"]]
+                    b = [c for c in b if c != rl["code"]]
+        if passed:
+            a, b = [], []
+        row["A"], row["B"] = a, b
+        row["decision"] = "通过" if (passed or not (a or b)) else ("重做" if a else "修改")
+    hist.write_text("".join(json.dumps(x, ensure_ascii=False) + "\n" for x in rows), encoding="utf-8")
+
+
 def render_turn(cfg, rules, d, designer, product, pdir, force=False):
     wp = work_path(cfg, d, designer, product)
     st = load_json(wp / "state.json")
     if not st or not st["turns"]:
         return None
     t = st["turns"][-1]
-    if t.get("rendered") and not force:
+    rp_ = Path(pdir) / cfg.get("ruling_file", "运营裁定.md")
+    ruling_text = rp_.read_text(encoding="utf-8", errors="ignore") if rp_.exists() else ""
+    ruling_hash = sha1_text(ruling_text) if ruling_text.strip() else None
+    was_rendered = bool(t.get("rendered"))
+    if was_rendered and not force and ruling_hash == st.get("ruling_hash"):
         return None
     vp = wp / f"verdict_t{t['turn']}.json"
     if not vp.exists():
@@ -428,7 +554,8 @@ def render_turn(cfg, rules, d, designer, product, pdir, force=False):
         if tt.get("rendered"):
             prev_final = load_json(wp / f"final_t{tt['turn']}.json")
             break
-    fin, issues = build_final(prep, verdict, prev_final, cfg, rules)
+    rulings = parse_rulings(ruling_text)
+    fin, issues = build_final(prep, verdict, prev_final, cfg, rules, rulings)
     if issues:
         print(f"  ✗ {prep['key']} verdict 不完整：{'; '.join(issues)}")
         return False
@@ -439,12 +566,13 @@ def render_turn(cfg, rules, d, designer, product, pdir, force=False):
     (out_dir / "报告.md").write_text(md, encoding="utf-8")
     (out_dir / "报告.html").write_text(hh, encoding="utf-8")
     (out_dir / f"报告_第{fin['round']}轮_T{fin['turn']}.html").write_text(hh, encoding="utf-8")
-    if not force:
+    if not force and not was_rendered:
         append_dialog(out_dir, prep, fin)
     if prep.get("reply"):
         st["reply_hash"] = sha1_text(prep["reply"]["text"])
     t["rendered"] = True
     t["rendered_at"] = fin["rendered_at"]
+    st["ruling_hash"] = ruling_hash
     save_json(wp / "state.json", st)
     if fin["round"] == 1 and fin["kind"] == "review":
         hist = cfg["work_dir"] / "history.jsonl"
@@ -462,7 +590,9 @@ def render_turn(cfg, rules, d, designer, product, pdir, force=False):
                                                    "file": f, "decision": di["decision"], "A": [e["code"] for e in allerr if e["level"] == "A"],
                                                    "B": [e["code"] for e in allerr if e["level"] == "B"],
                                                    "group_decision": fin["group"]["decision"]}, ensure_ascii=False) + "\n")
-    print(f"  ✓ {prep['key']}  第{fin['round']}轮  → {fin['group']['decision']}   报告：{out_dir / '报告.html'}")
+    if rulings:
+        apply_rulings_history(cfg["work_dir"] / "history.jsonl", prep["key"], rulings)
+    print(f"  ✓ {prep['key']}  第{fin['round']}轮  → {fin['group']['decision']}   报告：{out_dir / '报告.html'}" + (f"  （已应用运营裁定 {len(fin['group'].get('rulings', []))} 条）" if rulings else ""))
     return True
 
 

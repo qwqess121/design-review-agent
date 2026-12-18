@@ -1,24 +1,29 @@
 {
   "_说明": "改完保存即可，脚本每次运行重新读取。路径用正斜杠；相对路径以本项目文件夹为起点。inbox_root 可改成公司共享文件夹的完整路径，如 Z:/设计图/审核",
-
   "inbox_root": "./inbox",
   "work_dir": "./work",
   "lookback_days": 14,
-
   "_inbox_结构": "inbox_root/日期(YYYY-MM-DD)/设计师姓名/产品名或ASIN/  图片按文件名排序即图序，01 为主图",
   "designer_name": "",
   "source_folders": [],
   "intake_lookback_days": 3,
   "_intake说明": "source_folders = 美工每天出图的文件夹（可多个）。填了之后，scan.py 每次运行会自动把近 intake_lookback_days 天新增/改动的图复制到 inbox 的『日期/designer_name/产品』里（只复制，不动原文件）。产品名取自出图文件夹下的子文件夹名，或文件名前缀（如 B0XXXX_01.jpg → B0XXXX）。",
-
-  "image_exts": [".jpg", ".jpeg", ".png", ".webp"],
-  "skip_name_patterns": ["aplus", "a+", "a_plus"],
+  "image_exts": [
+    ".jpg",
+    ".jpeg",
+    ".png",
+    ".webp"
+  ],
+  "skip_name_patterns": [
+    "aplus",
+    "a+",
+    "a_plus"
+  ],
   "info_file": "产品资料.md",
   "packaging_dir": "包装",
   "reply_file": "回复.md",
   "output_subdir": "审核",
   "main_image_index": 1,
-
   "thresholds": {
     "min_long_side_px": 1000,
     "main_white_border_ratio": 0.97,
@@ -28,17 +33,35 @@
     "headline_max_words": 6,
     "pass_score": 7
   },
-
   "brands": [],
   "brand_allow_all_upper": true,
-
   "a9_banned_patterns": [
-    "\\bbest\\b", "#\\s?1\\b", "\\bno\\.?\\s?1\\b", "\\bnumber\\s?(one|1)\\b",
-    "\\bbest[- ]?sell(er|ing)\\b", "\\btop[- ]rated\\b", "\\bguarantee(d)?\\b",
-    "\\bfda[- ]?(approved|cleared)\\b", "\\bclinically\\s+(proven|tested)\\b",
-    "\\bcure[sd]?\\b", "\\b100\\s?%\\s?(effective|safe|natural)\\b"
+    "\\bbest\\b",
+    "#\\s?1\\b",
+    "\\bno\\.?\\s?1\\b",
+    "\\bnumber\\s?(one|1)\\b",
+    "\\bbest[- ]?sell(er|ing)\\b",
+    "\\btop[- ]rated\\b",
+    "\\bguarantee(d)?\\b",
+    "\\bfda[- ]?(approved|cleared)\\b",
+    "\\bclinically\\s+(proven|tested)\\b",
+    "\\bcure[sd]?\\b",
+    "\\b100\\s?%\\s?(effective|safe|natural)\\b"
   ],
   "chinese_punct": "，。！？：；（）、“”‘’《》【】…—",
-
-  "units_to_check": ["ml", "oz", "fl.oz", "fl oz", "g", "kg", "lb", "cm", "mm", "inch", "in"]
+  "units_to_check": [
+    "ml",
+    "oz",
+    "fl.oz",
+    "fl oz",
+    "g",
+    "kg",
+    "lb",
+    "cm",
+    "mm",
+    "inch",
+    "in"
+  ],
+  "brief_file": "运营需求.md",
+  "ruling_file": "运营裁定.md"
 }

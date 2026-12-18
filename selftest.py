@@ -104,11 +104,30 @@ def selftest():
         rc, out = run(["scan.py"], cp)
         check("改了 03.jpg 后自动收图并进入第 2 轮，只复审 1 张", "第2轮" in out and "待审图 1/3" in out, out[-300:])
         prep2 = load_json(wp / "prep_t2.json", {})
-        save_json(prep2["verdict_path"], dict(stub_verdict(["03.jpg"], {}), recheck=[{"file": "03.jpg", "code": "A13", "resolved": True, "comment": "自测"}]))
+        v2 = stub_verdict(["03.jpg"], {})
+        v2["images"][0]["brief_check"] = [{"item": "必须突出贝壳挂饰", "status": "not_met", "comment": "自测：画面里看不到挂饰"}]
+        save_json(prep2["verdict_path"], dict(v2, recheck=[{"file": "03.jpg", "code": "A13", "resolved": True, "comment": "自测"}]))
         rc, out = run(["render.py"], cp)
         fin2 = load_json(wp / "final_t2.json", {})
         check("第 2 轮报告生成，03 的 A13 已消除", rc == 0 and "A13" not in [e["code"] for e in fin2.get("images", {}).get("03.jpg", {}).get("errors", [])], out[-200:])
         check("一次通过率台账不被第 2 轮改写（仍 3 行）", len((tmp / "work" / "history.jsonl").read_text(encoding="utf-8").splitlines()) == 3)
+
+        check("没违反标准但没满足运营需求 → 判「修改」（不是重做）", fin2["images"]["03.jpg"]["decision"] == "修改" and fin2["images"]["03.jpg"].get("brief_unmet"), fin2["images"]["03.jpg"].get("decision"))
+        check("报告里有「对照运营需求」", "对照运营需求" in (pdir / "审核" / "报告.md").read_text(encoding="utf-8"))
+
+        print("3.5 运营裁定覆盖 AI 判定")
+        (pdir / "运营裁定.md").write_text("# 自测\n01.jpg B10 撤销 运营认可这个占比\n03.jpg 通过 运营认为已满足需求\n02.jpg B7 撤销 可接受\n", encoding="utf-8")
+        rc, out = run(["render.py"], cp)
+        fin3 = load_json(wp / "final_t2.json", {})
+        c3 = {f: [e["code"] for e in d["errors"]] for f, d in fin3["images"].items()}
+        check("裁定后 01 不再有 B10，02 不再有 B7", rc == 0 and "B10" not in c3["01.jpg"] and "B7" not in c3["02.jpg"], c3)
+        check("裁定后 03 判「通过」", fin3["images"]["03.jpg"]["decision"] == "通过", fin3["images"]["03.jpg"]["decision"])
+        check("报告里显示「运营裁定」", "运营裁定" in (pdir / "审核" / "报告.md").read_text(encoding="utf-8"))
+        rows = [json.loads(x) for x in (tmp / "work" / "history.jsonl").read_text(encoding="utf-8").splitlines()]
+        r1 = next(x for x in rows if x["file"] == "01.jpg"); r3 = next(x for x in rows if x["file"] == "03.jpg")
+        check("台账同步：01 的 B10 被撤销，03 记为通过，仍是 3 行", "B10" not in r1["B"] and r3["decision"] == "通过" and len(rows) == 3, rows)
+        rc, out = run(["render.py"], cp)
+        check("裁定没变化时不重复生成报告", "本次生成报告 0 份" in out, out[-100:])
 
         print("4. 日报")
         rc, out = run(["render.py", "--daily", TODAY], cp)

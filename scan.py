@@ -101,6 +101,8 @@ def main():
 
         info_p = pdir / cfg["info_file"]
         info_text = info_p.read_text(encoding="utf-8", errors="ignore") if info_p.exists() else ""
+        brief_p = pdir / cfg.get("brief_file", "运营需求.md")
+        brief_text = brief_p.read_text(encoding="utf-8", errors="ignore") if brief_p.exists() else ""
         pk_dir = pdir / cfg["packaging_dir"]
         packaging = sorted(str(f) for f in pk_dir.iterdir() if f.suffix.lower() in cfg["image_exts"]) if pk_dir.is_dir() else []
         rp = pdir / cfg["reply_file"]
@@ -153,7 +155,7 @@ def main():
             "key": f"{d}/{designer}/{product}", "date": d, "designer": designer, "product": product,
             "product_dir": str(pdir), "turn": cur["turn"], "kind": cur["kind"], "round": cur["round"],
             "brand": parse_info(info_text) or (cfg["brands"][0] if cfg["brands"] else None),
-            "info_text": info_text, "packaging_images": packaging,
+            "info_text": info_text, "brief_text": brief_text, "packaging_images": packaging,
             "images": entries, "pending_files": pending_files,
             "previous_final": prev_final,
             "reply": {"text": reply_text, "is_new": bool(reply_hash and reply_hash != st.get("reply_hash"))} if reply_text else None,
